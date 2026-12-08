@@ -19,19 +19,19 @@ import { Disposable } from '../common/disposable.js';
 import { Deferred } from '../common/promise-util.js';
 import { enableJSDOM } from './test/jsdom.js';
 import type { FrontendApplication } from './frontend-application.js';
-import type { StartupSkeletonContribution } from './startup-skeleton.js';
+import type * as StartupSkeletonModule from './startup-skeleton.js';
 
 describe('StartupSkeletonContribution', () => {
 
     let disableJSDOM: () => void;
-    let StartupSkeletonContributionClass: typeof StartupSkeletonContribution;
+    let skeleton: typeof StartupSkeletonModule;
     let ready: Deferred<void>;
-    let contribution: StartupSkeletonContribution;
+    let contribution: StartupSkeletonModule.StartupSkeletonContribution;
 
     before(async () => {
         // the shell's modules need the DOM when they are loaded
         disableJSDOM = enableJSDOM();
-        ({ StartupSkeletonContribution: StartupSkeletonContributionClass } = await import('./startup-skeleton.js'));
+        skeleton = await import('./startup-skeleton.js');
     });
 
     after(() => {
@@ -42,11 +42,12 @@ describe('StartupSkeletonContribution', () => {
         window.localStorage.clear();
         window.location.hash = '';
         ready = new Deferred<void>();
-        contribution = new StartupSkeletonContributionClass();
+        contribution = new skeleton.StartupSkeletonContribution();
         Object.assign(contribution, {
             shell: { isAttached: true, isVisible: true },
             themeService: { onDidColorThemeChange: () => Disposable.NULL },
-            stateService: { reachedState: () => ready.promise }
+            stateService: { reachedState: () => ready.promise },
+            storageKeyProvider: new skeleton.StartupSkeletonStorageKeyProviderImpl()
         });
     });
 
@@ -74,6 +75,38 @@ describe('StartupSkeletonContribution', () => {
 
         expect(window.localStorage.getItem('theia.startupSkeleton:#/workspace/a')).to.be.a('string');
         expect(window.localStorage.getItem('theia.startupSkeleton:#/workspace/b')).to.be.null;
+    });
+
+    it('stores the record under the key that its provider gives at the time', async () => {
+        let key = 'theia.startupSkeleton:#/workspace/a';
+        Object.assign(contribution, { storageKeyProvider: { getStorageKey: () => key } });
+        await startAndReady();
+        const recordOfA = window.localStorage.getItem('theia.startupSkeleton:#/workspace/a');
+
+        key = 'theia.startupSkeleton:#/workspace/b.theia-workspace';
+        contribution.onStop();
+
+        expect(window.localStorage.getItem('theia.startupSkeleton:#/workspace/b.theia-workspace')).to.be.a('string');
+        expect(window.localStorage.getItem('theia.startupSkeleton:#/workspace/a')).to.equal(recordOfA);
+    });
+
+    it('keeps the records of the most recently stored workspaces only', async () => {
+        for (let time = 1; time <= 10; time++) {
+            window.localStorage.setItem(`theia.startupSkeleton:#/old/${time}`, JSON.stringify({ version: 1, time }));
+        }
+        window.localStorage.setItem('theia.startupSkeleton:#/not/a/record', '{');
+        window.localStorage.setItem('theia:other', 'kept');
+
+        window.location.hash = '/workspace/a';
+        await startAndReady();
+
+        const workspaceKeys = Object.keys(window.localStorage).filter(key => key.startsWith('theia.startupSkeleton:'));
+        expect(workspaceKeys).to.have.lengthOf(10);
+        expect(workspaceKeys).to.include('theia.startupSkeleton:#/workspace/a');
+        expect(workspaceKeys).not.to.include('theia.startupSkeleton:#/old/1');
+        expect(workspaceKeys).not.to.include('theia.startupSkeleton:#/not/a/record');
+        expect(window.localStorage.getItem('theia.startupSkeleton')).to.be.a('string');
+        expect(window.localStorage.getItem('theia:other')).to.equal('kept');
     });
 
     it('does not store a record when the session ends before the application is ready', () => {

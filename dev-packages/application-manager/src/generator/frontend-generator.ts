@@ -75,7 +75,8 @@ export class FrontendGenerator extends AbstractGenerator {
         const stylesheet = preloadTemplate
             ? '<link rel="stylesheet" href="./bundle.css">'
             : `<style>${this.compileIndexCriticalCss()}</style>
-  <link rel="preload" as="style" href="./bundle.css" data-theia-stylesheet onload="this.onload=null;this.rel='stylesheet'">`;
+  <link rel="preload" as="style" href="./bundle.css" data-theia-stylesheet onload="this.onload=null;this.rel='stylesheet'"
+    onerror="if(this.rel==='stylesheet')this.setAttribute('data-theia-stylesheet-failed','')">`;
         return `
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -101,6 +102,7 @@ export class FrontendGenerator extends AbstractGenerator {
     @keyframes theia-preload-rotate { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
     .theia-preload-skeleton { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
     .theia-preload-skeleton > div { position: absolute; }
+    .theia-preload-skeleton-editor { display: flex; justify-content: center; align-items: center; }
   `;
     }
 
@@ -117,6 +119,8 @@ export class FrontendGenerator extends AbstractGenerator {
      * under the `theia.startupSkeleton` key, suffixed with the workspace hash of the URL where there is one,
      * in place of the spinner, and applies the last background colour (`theme.background`, as the theme
      * preload contribution does later) before the bundle runs.
+     * The storage keys and the record version are those of `StartupSkeleton` and `DEFAULT_BACKGROUND_COLOR_STORAGE_KEY`
+     * in `@theia/core`.
      */
     protected compileIndexSkeletonScript(): string {
         return `
@@ -158,8 +162,9 @@ export class FrontendGenerator extends AbstractGenerator {
             }
             // Keep the spinner, centered in the editor area of the skeleton.
             var editorArea = document.createElement('div');
+            editorArea.className = 'theia-preload-skeleton-editor';
             editorArea.setAttribute('style', 'top:' + top + 'px;bottom:' + (status + (layout.bottom || 0)) + 'px;'
-                + 'left:' + (leftBar + left) + 'px;right:' + (rightBar + right) + 'px;display:flex;align-items:center;justify-content:center;');
+                + 'left:' + (leftBar + left) + 'px;right:' + (rightBar + right) + 'px;');
             var spinner = preload.querySelector('.theia-preload-spinner');
             if (spinner) {
                 editorArea.appendChild(spinner);
@@ -217,15 +222,22 @@ function stylesheetLoaded() {
         link.rel = 'stylesheet';
     }
     return new Promise(resolve => {
+        const failed = () => {
+            reportError('Failed to load the stylesheet.');
+            resolve();
+        };
         const settle = () => {
-            if (link.sheet || link.rel !== 'stylesheet') {
+            if (link.sheet) {
                 resolve();
+            } else if (link.hasAttribute('data-theia-stylesheet-failed')) {
+                // It failed before this script ran, so no more events follow.
+                failed();
             } else {
                 // The preload finished but the stylesheet is not applied yet; its own load event follows.
                 link.addEventListener('load', settle, { once: true });
             }
         };
-        link.addEventListener('error', () => resolve(), { once: true });
+        link.addEventListener('error', failed, { once: true });
         settle();
     });
 }

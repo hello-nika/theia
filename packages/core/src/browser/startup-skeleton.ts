@@ -31,6 +31,8 @@ import { ThemeService } from './theming.js';
  */
 export interface StartupSkeletonRecord {
     version: 1;
+    /** When the record was stored, in milliseconds since the epoch. */
+    time: number;
     /** The background colours of the parts as painted, i.e. computed from their elements. */
     colors: {
         titleBar?: string;
@@ -52,7 +54,10 @@ export interface StartupSkeletonRecord {
 }
 
 export namespace StartupSkeleton {
-    /** The `localStorage` key of the {@link StartupSkeletonRecord} of the last session of any workspace. */
+    /**
+     * The `localStorage` key of the {@link StartupSkeletonRecord} of the last session of any workspace.
+     * The script of the generated page reads the same key and version, see `FrontendGenerator.compileIndexSkeletonScript`.
+     */
     export const STORAGE_KEY = 'theia.startupSkeleton';
     export const VERSION = 1;
     /**
@@ -61,6 +66,36 @@ export namespace StartupSkeleton {
      */
     export function storageKey(hash: string): string {
         return hash ? `${STORAGE_KEY}:${hash}` : STORAGE_KEY;
+    }
+}
+
+export const StartupSkeletonStorageKeyProvider = Symbol('StartupSkeletonStorageKeyProvider');
+/**
+ * Gives the `localStorage` key of the {@link StartupSkeletonRecord} of this window: the key that the generated page
+ * reads when this window loads next. That is the key of the URL the window was loaded with, unless the URL changes
+ * within the session to name what the window shows from then on.
+ */
+export interface StartupSkeletonStorageKeyProvider {
+    /** Asked for once the application is ready, and whenever the record is stored afterwards. */
+    getStorageKey(): string;
+}
+
+/**
+ * Takes the key from the URL when it is first asked for and keeps it: by the end of the session, the URL may
+ * already name what the next load of the window shows instead.
+ */
+@injectable()
+export class StartupSkeletonStorageKeyProviderImpl implements StartupSkeletonStorageKeyProvider {
+
+    protected storageKey: string | undefined;
+
+    getStorageKey(): string {
+        return this.storageKey ??= this.getStorageKeyOfUrl();
+    }
+
+    /** The key that the generated page reads for the current URL. */
+    protected getStorageKeyOfUrl(): string {
+        return StartupSkeleton.storageKey(window.location.hash);
     }
 }
 
@@ -79,20 +114,22 @@ export class StartupSkeletonContribution implements FrontendApplicationContribut
     @inject(FrontendApplicationStateService)
     protected readonly stateService: FrontendApplicationStateService;
 
+    @inject(StartupSkeletonStorageKeyProvider)
+    protected readonly storageKeyProvider: StartupSkeletonStorageKeyProvider;
+
     protected readonly toDispose = new DisposableCollection();
 
-    /**
-     * The `localStorage` key of the record of this window's workspace, taken from the URL once the application
-     * is ready.
-     */
-    protected storageKey: string | undefined;
+    /** Whether the application is ready: nothing is stored before, as the layout is not restored yet. */
+    protected ready = false;
+
+    /** How many records of workspaces are kept: those stored most recently. */
+    protected readonly maxWorkspaceRecords: number = 10;
 
     onStart(app: FrontendApplication): void {
         // Layout changes are picked up at the end of the session: the shell has no event for them, and the
         // skeleton only needs to be right for the next start.
         this.stateService.reachedState('ready').then(() => {
-            // Opening another workspace in this window sets the hash to that workspace before it reloads.
-            this.storageKey = StartupSkeleton.storageKey(window.location.hash);
+            this.ready = true;
             this.store();
             this.toDispose.push(this.themeService.onDidColorThemeChange(() => this.store()));
         });
@@ -108,11 +145,11 @@ export class StartupSkeletonContribution implements FrontendApplicationContribut
      * which a window without a workspace in its URL starts from.
      */
     protected store(): void {
-        const key = this.storageKey;
-        if (!key) {
+        if (!this.ready) {
             return;
         }
         try {
+            const key = this.storageKeyProvider.getStorageKey();
             const record = this.collect();
             if (record) {
                 const previous: StartupSkeletonRecord | undefined = JSON.parse(window.localStorage.getItem(key) ?? 'null') ?? undefined;
@@ -126,11 +163,35 @@ export class StartupSkeletonContribution implements FrontendApplicationContribut
                 window.localStorage.setItem(StartupSkeleton.STORAGE_KEY, json);
                 if (key !== StartupSkeleton.STORAGE_KEY) {
                     window.localStorage.setItem(key, json);
+                    this.removeOldWorkspaceRecords();
                 }
             }
         } catch {
             // Storage unavailable or full: the next start shows the plain loading indicator.
         }
+    }
+
+    /**
+     * Remove the records of the workspaces other than the {@link maxWorkspaceRecords} stored most recently.
+     */
+    protected removeOldWorkspaceRecords(): void {
+        const prefix = `${StartupSkeleton.STORAGE_KEY}:`;
+        const records: { key: string, time: number }[] = [];
+        for (let index = 0; index < window.localStorage.length; index++) {
+            const key = window.localStorage.key(index);
+            if (key?.startsWith(prefix)) {
+                let time = 0;
+                try {
+                    time = JSON.parse(window.localStorage.getItem(key) ?? 'null')?.time ?? 0;
+                } catch {
+                    // Not a record: remove it first.
+                }
+                records.push({ key, time: typeof time === 'number' ? time : 0 });
+            }
+        }
+        records.sort((a, b) => b.time - a.time)
+            .slice(this.maxWorkspaceRecords)
+            .forEach(({ key }) => window.localStorage.removeItem(key));
     }
 
     /**
@@ -159,6 +220,7 @@ export class StartupSkeletonContribution implements FrontendApplicationContribut
         const right = size('theia-right-side-panel', 'width');
         return {
             version: StartupSkeleton.VERSION,
+            time: Date.now(),
             colors: {
                 titleBar: color('#theia-top-panel'),
                 activityBar: color('#theia-left-content-panel .theia-app-sidebar-container')
