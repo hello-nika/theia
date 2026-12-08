@@ -81,10 +81,18 @@ export class StartupSkeletonContribution implements FrontendApplicationContribut
 
     protected readonly toDispose = new DisposableCollection();
 
+    /**
+     * The `localStorage` key of the record of this window's workspace, taken from the URL once the application
+     * is ready.
+     */
+    protected storageKey: string | undefined;
+
     onStart(app: FrontendApplication): void {
         // Layout changes are picked up at the end of the session: the shell has no event for them, and the
         // skeleton only needs to be right for the next start.
         this.stateService.reachedState('ready').then(() => {
+            // Opening another workspace in this window sets the hash to that workspace before it reloads.
+            this.storageKey = StartupSkeleton.storageKey(window.location.hash);
             this.store();
             this.toDispose.push(this.themeService.onDidColorThemeChange(() => this.store()));
         });
@@ -100,10 +108,13 @@ export class StartupSkeletonContribution implements FrontendApplicationContribut
      * which a window without a workspace in its URL starts from.
      */
     protected store(): void {
+        const key = this.storageKey;
+        if (!key) {
+            return;
+        }
         try {
             const record = this.collect();
             if (record) {
-                const key = StartupSkeleton.storageKey(window.location.hash);
                 const previous: StartupSkeletonRecord | undefined = JSON.parse(window.localStorage.getItem(key) ?? 'null') ?? undefined;
                 if (previous?.version === StartupSkeleton.VERSION) {
                     // A colour not measured this time, such as the status bar while offline, keeps its last value.

@@ -56,7 +56,7 @@ export class FrontendGenerator extends AbstractGenerator {
         return `<!DOCTYPE html>
 <html lang="en">
 
-<head>${await this.compileIndexHead(frontendModules)}
+<head>${await this.compileIndexHead(frontendModules, template)}
 </head>
 
 <body>
@@ -67,13 +67,20 @@ export class FrontendGenerator extends AbstractGenerator {
 </html>`;
     }
 
-    protected async compileIndexHead(frontendModules: Map<string, string>): Promise<string> {
+    /**
+     * The head of the page. With a preload template, which may rely on `bundle.css`, the stylesheet is linked
+     * as before; otherwise see {@link compileIndexCriticalCss}.
+     */
+    protected async compileIndexHead(frontendModules: Map<string, string>, preloadTemplate?: string): Promise<string> {
+        const stylesheet = preloadTemplate
+            ? '<link rel="stylesheet" href="./bundle.css">'
+            : `<style>${this.compileIndexCriticalCss()}</style>
+  <link rel="preload" as="style" href="./bundle.css" data-theia-stylesheet onload="this.onload=null;this.rel='stylesheet'">`;
         return `
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <style>${this.compileIndexCriticalCss()}</style>
-  <link rel="preload" as="style" href="./bundle.css" data-theia-stylesheet onload="this.onload=null;this.rel='stylesheet'">
+  ${stylesheet}
   <title>${this.pck.props.frontend.config.applicationName}</title>`;
     }
 
