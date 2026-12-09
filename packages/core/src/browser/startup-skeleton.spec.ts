@@ -109,6 +109,90 @@ describe('StartupSkeletonContribution', () => {
         expect(window.localStorage.getItem('theia:other')).to.equal('kept');
     });
 
+    describe('with a maximized area', () => {
+
+        let bottomPanel: HTMLElement;
+        let mainPanel: HTMLElement;
+
+        function addPanel(id: string, height: () => number): HTMLElement {
+            const panel = document.createElement('div');
+            panel.id = id;
+            panel.getBoundingClientRect = () => ({ width: 1000, height: height() }) as DOMRect;
+            document.body.appendChild(panel);
+            return panel;
+        }
+
+        function storedBottom(): number | undefined {
+            return JSON.parse(window.localStorage.getItem('theia.startupSkeleton')!).layout.bottom;
+        }
+
+        let bottomHeight: number;
+
+        beforeEach(() => {
+            bottomHeight = 300;
+            mainPanel = addPanel('theia-main-content-panel', () => 400);
+            bottomPanel = addPanel('theia-bottom-content-panel', () => bottomHeight);
+        });
+
+        afterEach(() => {
+            mainPanel.remove();
+            bottomPanel.remove();
+        });
+
+        it('keeps the last height of the bottom panel while the panel is maximized', async () => {
+            await startAndReady();
+            expect(storedBottom()).to.equal(300);
+
+            // the panel fills the overlay below the title bar
+            bottomPanel.classList.add('theia-maximized');
+            bottomHeight = 730;
+            contribution.onStop();
+
+            expect(storedBottom()).to.equal(300);
+        });
+
+        it('keeps the last height of the bottom panel while the main area is maximized', async () => {
+            await startAndReady();
+
+            // the panel is left alone in its split panel and fills it
+            mainPanel.classList.add('theia-maximized');
+            bottomHeight = 700;
+            contribution.onStop();
+
+            expect(storedBottom()).to.equal(300);
+        });
+
+        it('stores a bottom panel that is collapsed while the main area is maximized', async () => {
+            await startAndReady();
+
+            mainPanel.classList.add('theia-maximized');
+            bottomHeight = 0;
+            contribution.onStop();
+
+            expect(storedBottom()).to.equal(0);
+        });
+
+        it('stores no height of the bottom panel that it never measured without a maximized area', async () => {
+            bottomPanel.classList.add('theia-maximized');
+            bottomHeight = 730;
+            await startAndReady();
+
+            expect(storedBottom()).to.be.undefined;
+        });
+
+        it('stores the height of the bottom panel again once no area is maximized', async () => {
+            bottomPanel.classList.add('theia-maximized');
+            await startAndReady();
+
+            bottomPanel.classList.remove('theia-maximized');
+            bottomHeight = 250;
+            contribution.onStop();
+
+            expect(storedBottom()).to.equal(250);
+        });
+
+    });
+
     it('does not store a record when the session ends before the application is ready', () => {
         window.location.hash = '/workspace/a';
         contribution.onStart({} as FrontendApplication);

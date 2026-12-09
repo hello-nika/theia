@@ -15,22 +15,41 @@
 // *****************************************************************************
 
 import { expect } from 'chai';
-import { Emitter } from '@theia/core/lib/common/event';
+import { Disposable } from '@theia/core/lib/common/disposable';
 import { enableJSDOM } from '@theia/core/lib/browser/test/jsdom';
-import type { FileStat } from '@theia/filesystem/lib/common/files';
+import { FileStat } from '@theia/filesystem/lib/common/files';
+import type { WorkspaceService } from './workspace-service.js';
 import type { WorkspaceStartupSkeletonStorageKeyProvider } from './workspace-startup-skeleton-storage-key-provider.js';
 
 describe('WorkspaceStartupSkeletonStorageKeyProvider', () => {
 
     let disableJSDOM: () => void;
     let ProviderClass: typeof WorkspaceStartupSkeletonStorageKeyProvider;
-    let onWorkspaceLocationChanged: Emitter<FileStat | undefined>;
+    /** A workspace service that changes its workspace as the real one does, without its backend and its roots. */
+    let createWorkspaceService: () => { service: WorkspaceService, setWorkspace(workspace: FileStat | undefined): Promise<void> };
+    let workspaceService: WorkspaceService;
+    let setWorkspace: (workspace: FileStat | undefined) => Promise<void>;
     let provider: WorkspaceStartupSkeletonStorageKeyProvider;
 
     before(async () => {
         // the shell's and the workspace service's modules need the DOM when they are loaded
         disableJSDOM = enableJSDOM();
         ({ WorkspaceStartupSkeletonStorageKeyProvider: ProviderClass } = await import('./workspace-startup-skeleton-storage-key-provider.js'));
+        const { WorkspaceService: WorkspaceServiceClass } = await import('./workspace-service.js');
+        class TestWorkspaceService extends WorkspaceServiceClass {
+            override setWorkspace(workspace: FileStat | undefined): Promise<void> {
+                return super.setWorkspace(workspace);
+            }
+            protected override updateTitle(): void { }
+            protected override async updateWorkspace(): Promise<void> { }
+        }
+        createWorkspaceService = () => {
+            const service = Object.assign(new TestWorkspaceService(), {
+                fileService: { watch: () => Disposable.NULL },
+                server: { setMostRecentlyUsedWorkspace: async () => { } }
+            });
+            return { service, setWorkspace: workspace => service.setWorkspace(workspace) };
+        };
     });
 
     after(() => {
@@ -38,21 +57,48 @@ describe('WorkspaceStartupSkeletonStorageKeyProvider', () => {
     });
 
     beforeEach(() => {
-        onWorkspaceLocationChanged = new Emitter<FileStat | undefined>();
+        window.location.hash = '';
+        ({ service: workspaceService, setWorkspace } = createWorkspaceService());
         provider = new ProviderClass();
-        Object.assign(provider, { workspaceService: { onWorkspaceLocationChanged: onWorkspaceLocationChanged.event } });
+        Object.assign(provider, { workspaceService });
         (provider as unknown as { init(): void }).init();
     });
 
-    it('gives the key of the location that the workspace moved to', () => {
+    /** The key that the generated page reads for the current URL. */
+    function storageKeyOfUrl(): string {
+        return `theia.startupSkeleton${window.location.hash && ':'}${window.location.hash}`;
+    }
+
+    it('gives the key of the location that the workspace moved to, before the URL names it', async () => {
         window.location.hash = '/workspace/a';
         expect(provider.getStorageKey()).to.equal('theia.startupSkeleton:#/workspace/a');
+        const atEvent: { hash: string, key: string }[] = [];
+        workspaceService.onWorkspaceLocationChanged(() => atEvent.push({ hash: window.location.hash, key: provider.getStorageKey() }));
 
-        // saving an untitled workspace or "Save Workspace As" changes the hash within the session
-        window.location.hash = '/workspace/b.theia-workspace';
-        onWorkspaceLocationChanged.fire(undefined);
+        // as adding a folder to a single-folder workspace or "Save Workspace As" do
+        await setWorkspace(FileStat.file('file:///workspace/b.theia-workspace'));
 
+        // the service fires the event before it sets the hash
+        expect(atEvent).to.deep.equal([{ hash: '#/workspace/a', key: 'theia.startupSkeleton:#/workspace/b.theia-workspace' }]);
+        expect(window.location.hash).to.equal('#/workspace/b.theia-workspace');
         expect(provider.getStorageKey()).to.equal('theia.startupSkeleton:#/workspace/b.theia-workspace');
+    });
+
+    it('gives the key that the page reads for the URL that the service sets', async () => {
+        window.location.hash = '/workspace/a';
+        provider.getStorageKey();
+
+        for (const uri of [
+            'file:///home/user/my%20project/a%23b%25c%3Fd/%C3%BCber.theia-workspace',
+            'file:///c%3A/Users/user/project.code-workspace',
+            'file://server/share/project.theia-workspace',
+            // the workspace of a collaboration session that the window joins
+            'collaboration:///session'
+        ]) {
+            await setWorkspace(FileStat.file(uri));
+            expect(window.location.hash, uri).not.to.equal('');
+            expect(provider.getStorageKey(), uri).to.equal(storageKeyOfUrl());
+        }
     });
 
     it('keeps the key when the URL changes without a move of the workspace', () => {
@@ -65,13 +111,13 @@ describe('WorkspaceStartupSkeletonStorageKeyProvider', () => {
         expect(provider.getStorageKey()).to.equal('theia.startupSkeleton:#/workspace/a');
     });
 
-    it('does not take a key for a move before it is first asked for one', () => {
-        // the workspace service reports its location while it starts, before it sets the hash
-        window.location.hash = '';
-        onWorkspaceLocationChanged.fire(undefined);
-        window.location.hash = '/workspace/a';
+    it('takes the key from the URL when it is first asked for one', async () => {
+        // the workspace service reports the location of its workspace while it starts
+        await setWorkspace(FileStat.file('file:///workspace/a.theia-workspace'));
+        // the URL names what the window shows, whatever the service reported
+        window.location.hash = '/workspace/b';
 
-        expect(provider.getStorageKey()).to.equal('theia.startupSkeleton:#/workspace/a');
+        expect(provider.getStorageKey()).to.equal('theia.startupSkeleton:#/workspace/b');
     });
 
 });

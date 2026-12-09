@@ -91,6 +91,90 @@ async function createStylesheetLoadedTest(): Promise<StylesheetLoadedTest> {
     };
 }
 
+/** An element of the page, as far as its inline skeleton script uses it: the script must not set `style` attributes. */
+class TestElement {
+    readonly style: Record<string, string> = {};
+    children: TestElement[] = [];
+    constructor(public className = '') { }
+    appendChild(child: TestElement): TestElement {
+        this.children.push(child);
+        return child;
+    }
+    replaceChildren(...children: TestElement[]): void {
+        this.children = children;
+    }
+    querySelector(selector: string): TestElement | undefined {
+        for (const child of this.children) {
+            const found = `.${child.className}` === selector ? child : child.querySelector(selector);
+            if (found) {
+                return found;
+            }
+        }
+        return undefined;
+    }
+}
+
+interface SkeletonScriptTest {
+    /** The size of the window that loads the page. */
+    window: { width: number, height: number };
+    /** The layout of the record of the last session, if there is a record. */
+    layout?: Record<string, number>;
+}
+
+interface SkeletonScriptResult {
+    /** The children of the preload element once the script has run. */
+    children: TestElement[];
+    /** The parts of the skeleton by their colour, and the area of the spinner. */
+    titleBar?: TestElement;
+    statusBar?: TestElement;
+    activityBar?: TestElement;
+    sideBar?: TestElement;
+    panel?: TestElement;
+    spinnerArea?: TestElement;
+    spinner: TestElement;
+}
+
+/** Runs the inline skeleton script of the generated page. */
+async function runSkeletonScript(test: SkeletonScriptTest): Promise<SkeletonScriptResult> {
+    const html = await new TestFrontendGenerator(createPackage()).indexHtml();
+    const script = /<script type="text\/javascript">([\s\S]*?)<\/script>/.exec(html)![1];
+    const colors = { titleBar: 'title', statusBar: 'status', activityBar: 'activity', sideBar: 'side', panel: 'panel' };
+    const storage = new Map<string, string>();
+    if (test.layout) {
+        storage.set('theia.startupSkeleton', JSON.stringify({ version: 1, time: 1, colors, layout: test.layout }));
+    }
+    const spinner = new TestElement('theia-preload-spinner');
+    const preload = new TestElement('theia-preload theia-preload-default');
+    preload.appendChild(spinner);
+    const window = {
+        localStorage: { getItem: (key: string) => storage.get(key) },
+        matchMedia: () => ({ matches: true }),
+        innerWidth: test.window.width,
+        innerHeight: test.window.height
+    };
+    const document = {
+        documentElement: { style: { setProperty: () => { } } },
+        createElement: () => new TestElement(),
+        querySelector: () => preload
+    };
+    new Function('window', 'document', 'location', script)(window, document, { hash: '' });
+    const skeleton = preload.querySelector('.theia-preload-skeleton');
+    const part = (color: string) => skeleton?.children.find(child => child.style.background === color);
+    return {
+        children: preload.children,
+        titleBar: part(colors.titleBar),
+        statusBar: part(colors.statusBar),
+        activityBar: part(colors.activityBar),
+        sideBar: part(colors.sideBar),
+        panel: part(colors.panel),
+        spinnerArea: skeleton?.querySelector('.theia-preload-skeleton-editor'),
+        spinner
+    };
+}
+
+/** What a Content-Security-Policy without `'unsafe-inline'` blocks: a style, a script without a source, an event handler or a style attribute. */
+const inlineCode = /<style|<script(?![^>]*\ssrc=)|\son[a-z]+=|\sstyle=/;
+
 describe('FrontendGenerator', () => {
 
     describe('index.html', () => {
@@ -109,6 +193,85 @@ describe('FrontendGenerator', () => {
             expect(html).not.to.contain('data-theia-stylesheet');
             expect(html).not.to.contain('<style>');
             expect(html).to.contain('<div class="theia-preload"><div class="my-loader"></div></div>');
+            expect(html).not.to.match(inlineCode);
+        });
+
+        it('links the stylesheet for a preload template when an override of the head calls super', async () => {
+            // as an application did to add to the head before the page preloaded its stylesheet
+            class HeadFrontendGenerator extends TestFrontendGenerator {
+                protected override async compileIndexHead(frontendModules: Map<string, string>): Promise<string> {
+                    return await super.compileIndexHead(frontendModules) + '<link rel="icon" href="./favicon.ico">';
+                }
+            }
+            const html = await new HeadFrontendGenerator(createPackage('<div class="my-loader"></div>')).indexHtml();
+            expect(html).to.contain('<link rel="stylesheet" href="./bundle.css">');
+            expect(html).not.to.contain('rel="preload"');
+            expect(html).not.to.contain('<style>');
+            expect(html).to.contain('<link rel="icon" href="./favicon.ico">');
+        });
+
+        it('has no inline code with the overrides for a Content-Security-Policy that forbids it', async () => {
+            class NoInlineCodeFrontendGenerator extends TestFrontendGenerator {
+                protected override compileIndexStylesheet(): string {
+                    return '<link rel="stylesheet" href="./bundle.css">';
+                }
+                protected override compileIndexSkeletonScript(): string {
+                    return '';
+                }
+            }
+            const html = await new NoInlineCodeFrontendGenerator(createPackage()).indexHtml();
+            expect(html).not.to.match(inlineCode);
+            expect(html).to.contain('<link rel="stylesheet" href="./bundle.css">');
+            expect(html).to.contain('<svg class="theia-preload-spinner"');
+            // and the default page has all of it
+            expect((await new TestFrontendGenerator(createPackage()).indexHtml()).match(new RegExp(inlineCode, 'g'))).to.have.lengthOf(4);
+        });
+
+        it('gives the default loading indicator its size without its styles', async () => {
+            // a head that links the stylesheet, or a Content-Security-Policy, leaves the page without the inline styles
+            const html = await new TestFrontendGenerator(createPackage()).indexHtml();
+            expect(html).to.contain('<svg class="theia-preload-spinner" viewBox="0 0 16 16" width="72" height="72"');
+        });
+
+    });
+
+    describe('skeleton script of index.html', () => {
+
+        const window = { width: 1200, height: 800 };
+        const layout = { top: 30, statusBar: 22, leftBar: 48, left: 300, rightBar: 0, right: 0, bottom: 200 };
+
+        it('draws the parts of the last session with the spinner in the editor area', async () => {
+            const result = await runSkeletonScript({ window, layout });
+            expect(result.titleBar?.style).to.deep.equal({ top: '0px', left: '0px', right: '0px', height: '30px', background: 'title' });
+            expect(result.statusBar?.style).to.deep.equal({ bottom: '0px', left: '0px', right: '0px', height: '22px', background: 'status' });
+            expect(result.activityBar?.style).to.deep.equal({ top: '30px', bottom: '22px', left: '0px', width: '48px', background: 'activity' });
+            expect(result.sideBar?.style).to.deep.equal({ top: '30px', bottom: '22px', left: '48px', width: '300px', background: 'side' });
+            expect(result.panel?.style).to.deep.equal({ bottom: '22px', left: '348px', right: '0px', height: '200px', background: 'panel' });
+            expect(result.spinnerArea?.style).to.deep.equal({ top: '30px', bottom: '222px', left: '348px', right: '0px' });
+            expect(result.spinnerArea?.children).to.deep.equal([result.spinner]);
+        });
+
+        it('keeps the spinner without a record of the last session', async () => {
+            const result = await runSkeletonScript({ window });
+            expect(result.children).to.deep.equal([result.spinner]);
+        });
+
+        it('centers the spinner over a panel that leaves the editor area no room for it', async () => {
+            // 48 pixels are left of the main area, less than the size of the spinner
+            const result = await runSkeletonScript({ window, layout: { ...layout, bottom: 700 } });
+            expect(result.panel?.style.height).to.equal('700px');
+            expect(result.spinnerArea?.style).to.deep.equal({ top: '30px', bottom: '22px', left: '348px', right: '0px' });
+        });
+
+        it('keeps a panel that is higher than the main area of the window below the title bar', async () => {
+            const result = await runSkeletonScript({ window, layout: { ...layout, bottom: 770 } });
+            expect(result.panel?.style).to.deep.equal({ bottom: '22px', left: '348px', right: '0px', height: '748px', background: 'panel' });
+            expect(result.spinnerArea?.style).to.deep.equal({ top: '30px', bottom: '22px', left: '348px', right: '0px' });
+        });
+
+        it('centers the spinner over side bars that leave the editor area no room for it', async () => {
+            const result = await runSkeletonScript({ window, layout: { ...layout, left: 600, rightBar: 48, right: 500 } });
+            expect(result.spinnerArea?.style).to.deep.equal({ top: '30px', bottom: '222px', left: '0px', right: '0px' });
         });
 
     });

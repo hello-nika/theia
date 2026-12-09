@@ -19,7 +19,7 @@ import { DisposableCollection } from '../common/disposable.js';
 import { FrontendApplication } from './frontend-application.js';
 import { FrontendApplicationContribution } from './frontend-application-contribution.js';
 import { FrontendApplicationStateService } from './frontend-application-state.js';
-import { ApplicationShell } from './shell/application-shell.js';
+import { ApplicationShell, MAXIMIZED_CLASS } from './shell/application-shell.js';
 import { BOTTOM_AREA_ID } from './shell/theia-dock-panel.js';
 import { ThemeService } from './theming.js';
 
@@ -41,7 +41,7 @@ export interface StartupSkeletonRecord {
         panel?: string;
         statusBar?: string;
     };
-    /** Sizes in CSS pixels; 0 or absent for a part that is hidden or collapsed. */
+    /** Sizes in CSS pixels as measured; 0 or absent for a part that is hidden or collapsed. */
     layout: {
         top?: number;
         leftBar?: number;
@@ -154,9 +154,13 @@ export class StartupSkeletonContribution implements FrontendApplicationContribut
             if (record) {
                 const previous: StartupSkeletonRecord | undefined = JSON.parse(window.localStorage.getItem(key) ?? 'null') ?? undefined;
                 if (previous?.version === StartupSkeleton.VERSION) {
-                    // A colour not measured this time, such as the status bar while offline, keeps its last value.
-                    for (const part of Object.keys(previous.colors) as (keyof StartupSkeletonRecord['colors'])[]) {
+                    // What is not measured this time keeps its last value: a colour such as the status bar while
+                    // offline, or the height of the bottom panel while an area is maximized.
+                    for (const part of Object.keys(previous.colors ?? {}) as (keyof StartupSkeletonRecord['colors'])[]) {
                         record.colors[part] ??= previous.colors[part];
+                    }
+                    for (const part of Object.keys(previous.layout ?? {}) as (keyof StartupSkeletonRecord['layout'])[]) {
+                        record.layout[part] ??= previous.layout[part];
                     }
                 }
                 const json = JSON.stringify(record);
@@ -198,8 +202,11 @@ export class StartupSkeletonContribution implements FrontendApplicationContribut
      * Measure the workbench as it is on screen: the sizes of its parts, and their background colours as
      * painted, which may differ from the theme colours they are usually given, e.g. the status bar without
      * a workspace or while debugging. The status bar is not measured while the application is offline, which
-     * it is at the end of a session: the next start should assume that the connection succeeds. Hidden or
-     * collapsed parts measure 0, and a colour that is not measured is absent.
+     * it is at the end of a session: the next start should assume that the connection succeeds. Nor is the
+     * height of the bottom panel while it shows and the main area or the panel is maximized: the maximized
+     * area moves to an overlay, where the panel fills the window, or leaves the panel alone in their split
+     * panel, which it then fills. The next start restores neither, so its skeleton would show a panel in
+     * place of the editor area. Hidden or collapsed parts measure 0, and what is not measured is absent.
      */
     protected collect(): StartupSkeletonRecord | undefined {
         if (!this.shell.isAttached || !this.shell.isVisible) {
@@ -218,6 +225,8 @@ export class StartupSkeletonContribution implements FrontendApplicationContribut
         const left = size('theia-left-side-panel', 'width');
         const rightContent = size('theia-right-content-panel', 'width');
         const right = size('theia-right-side-panel', 'width');
+        const bottom = size(BOTTOM_AREA_ID, 'height');
+        const maximized = !!document.querySelector(`.${MAXIMIZED_CLASS}`);
         return {
             version: StartupSkeleton.VERSION,
             time: Date.now(),
@@ -235,7 +244,7 @@ export class StartupSkeletonContribution implements FrontendApplicationContribut
                 left,
                 rightBar: Math.max(0, rightContent - right),
                 right,
-                bottom: size(BOTTOM_AREA_ID, 'height'),
+                bottom: maximized && bottom > 0 ? undefined : bottom,
                 statusBar: size('theia-statusBar', 'height')
             }
         };
